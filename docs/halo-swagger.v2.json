@@ -29953,18 +29953,6 @@
         }
       }
     },
-    "/IntegrationData/Get/ShopifyVerify": {
-      "get": {
-        "tags": [
-          "IntegrationData"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        }
-      }
-    },
     "/IntegrationData/Get/Xensam": {
       "get": {
         "tags": [
@@ -54903,6 +54891,14 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "has_request_details",
+            "in": "query",
+            "description": "Filter by whether the Services have any Service/Incident Request details configured against them.",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -75101,27 +75097,11 @@
             "type": "boolean",
             "nullable": true
           },
-          "regmanagertech_name": {
-            "type": "string",
-            "nullable": true
-          },
-          "logmanagertech_name": {
-            "type": "string",
-            "nullable": true
-          },
-          "salesreptech_name": {
-            "type": "string",
-            "nullable": true
-          },
           "default_team_to_salesrep_override": {
             "type": "boolean",
             "nullable": true
           },
           "default_team_to_salesrep_override_team": {
-            "type": "string",
-            "nullable": true
-          },
-          "cxmleadtech_name": {
             "type": "string",
             "nullable": true
           },
@@ -76133,6 +76113,22 @@
             "nullable": true
           },
           "accountownertech_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "regmanagertech_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "logmanagertech_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "salesreptech_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "cxmleadtech_name": {
             "type": "string",
             "nullable": true
           },
@@ -77369,6 +77365,22 @@
             "nullable": true
           },
           "accountownertech_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "regmanagertech_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "logmanagertech_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "salesreptech_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "cxmleadtech_name": {
             "type": "string",
             "nullable": true
           },
@@ -84587,6 +84599,16 @@
             "items": {
               "$ref": "#/components/schemas/KeyPair2"
             },
+            "nullable": true
+          },
+          "defaultdate": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "defaultdays": {
+            "type": "integer",
+            "format": "int32",
             "nullable": true
           },
           "input_suggestions": {
@@ -103682,6 +103704,10 @@
             "type": "boolean",
             "nullable": true
           },
+          "allow_inherit_cannedtext_access": {
+            "type": "boolean",
+            "nullable": true
+          },
           "hosted_group": {
             "type": "string",
             "nullable": true
@@ -108100,6 +108126,19 @@
             },
             "nullable": true
           },
+          "anon_include_user_action_fields": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "qbo_sync_invoice_type_id": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "saml_custom_certificate_id": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
           "new_integration_key": {
             "type": "string",
             "nullable": true
@@ -111622,6 +111661,10 @@
             "type": "boolean",
             "nullable": true
           },
+          "make_primary_asset": {
+            "type": "boolean",
+            "nullable": true
+          },
           "parent_id": {
             "type": "integer",
             "format": "int32",
@@ -114077,6 +114120,10 @@
             "nullable": true
           },
           "is_primary_asset": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "make_primary_asset": {
             "type": "boolean",
             "nullable": true
           },
@@ -127584,6 +127631,10 @@
             "format": "int32",
             "nullable": true
           },
+          "is_cleared": {
+            "type": "boolean",
+            "nullable": true
+          },
           "tab_id": {
             "type": "integer",
             "format": "int32",
@@ -134737,6 +134788,11 @@
             "format": "int32",
             "nullable": true
           },
+          "_temp_deferred_revenue_contractid": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
           "item_internal_reference": {
             "type": "string",
             "nullable": true
@@ -137221,6 +137277,10 @@
             "type": "boolean",
             "nullable": true
           },
+          "_sparse_update": {
+            "type": "boolean",
+            "nullable": true
+          },
           "sendinvoicereminder": {
             "type": "boolean",
             "nullable": true
@@ -137288,6 +137348,10 @@
             "nullable": true
           },
           "dont_sync_to_3rd_party": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "dont_sync_to_accounting_integration": {
             "type": "boolean",
             "nullable": true
           },
@@ -145940,6 +146004,10 @@
           },
           "sales_mailbox_new_method": {
             "type": "boolean",
+            "nullable": true
+          },
+          "send_address": {
+            "type": "string",
             "nullable": true
           },
           "showinfromaddress": {
@@ -163021,6 +163089,14 @@
           },
           "from_mailbox_display": {
             "type": "string",
+            "nullable": true
+          },
+          "readrestricted_fieldids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
             "nullable": true
           },
           "project_type": {
@@ -183866,6 +183942,10 @@
             "type": "string",
             "nullable": true
           },
+          "_integrationcheckadmin": {
+            "type": "boolean",
+            "nullable": true
+          },
           "use": {
             "type": "string",
             "nullable": true
@@ -185855,7 +185935,7 @@
             "format": "int32",
             "nullable": true
           },
-          "key": {
+          "token": {
             "type": "string",
             "nullable": true
           },
