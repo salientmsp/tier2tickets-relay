@@ -11,7 +11,7 @@
 // so it is caught before anyone ships.
 //
 // It also asserts the safety posture of each target, so a copy-paste from the production
-// block cannot quietly re-enable Sentry, PHI-bearing debug logs, or the "ticket created"
+// block cannot quietly re-enable PHI-bearing debug logs, or the "ticket created"
 // email that reaches real people — and that no staging identifier still points back at
 // the production tenant.
 //
@@ -97,17 +97,14 @@ function omitted(key) {
 //   own terminal, not to retained Workers Logs.
 // staging: a deployed, internet-reachable Worker in its own tenant. It keeps
 //   production's IP allowlist and token enforcement (validating that posture is the
-//   point of staging), but must never email real contacts, must not mix its noise into
-//   production's Sentry project, and must not persist PHI-bearing capture bodies.
+//   point of staging), but must never email real contacts, and must not persist PHI-bearing capture bodies.
 const REQUIRED = {
   dev: new Map([
     ["SEND_TICKET_CREATED_EMAIL", "false"],
-    ["SENTRY_ENABLED", "false"],
     ["ENFORCE_IP_ALLOWLIST", "false"],
   ]),
   staging: new Map([
     ["SEND_TICKET_CREATED_EMAIL", "false"],
-    ["SENTRY_ENABLED", "false"],
     ["DEBUG_LOGS", "false"],
   ]),
 };

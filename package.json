@@ -30,8 +30,7 @@
     "wrangler": "4.177.0"
   },
   "dependencies": {
-    "@ambersecurityinc/notifly": "0.7.2",
-    "@sentry/cloudflare": "11.16.0"
+    "@ambersecurityinc/notifly": "0.7.2"
   },
   "allowScripts": {
     "esbuild": true,

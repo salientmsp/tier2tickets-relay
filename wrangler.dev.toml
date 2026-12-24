@@ -3,7 +3,7 @@
 # is what `npm run deploy` uses — nothing here reaches the deployed Worker.
 #
 # Why a second file: wrangler.toml [vars] carries the live Salient tenant's settings
-# (IP allowlist on, Sentry on, token enforcement on, "ticket created" emails on). Those
+# (IP allowlist on, token enforcement on, "ticket created" emails on). Those
 # are wrong-to-hostile for local work, and editing wrangler.toml to dev against it risks
 # committing a prod change. This file keeps the dev posture explicit and reviewable.
 #
@@ -107,10 +107,6 @@ SEND_TICKET_CREATED_EMAIL = "false"
 # paste it into an issue, a PR, or a chat log.
 DEBUG_LOGS = "true"
 
-# OFF for dev. Prod opts in via wrangler.toml; leaving it off here keeps local runs from
-# emitting to the shared Sentry project, where dev noise is indistinguishable from real
-# production errors. Set SENTRY_ENABLED="true" in .dev.vars for a one-off Sentry test.
-SENTRY_ENABLED = "false"
 
 # OFF for dev so you can curl the Halo resource endpoints without minting a bearer
 # token first. The token specs cover all three modes regardless; to exercise the gate

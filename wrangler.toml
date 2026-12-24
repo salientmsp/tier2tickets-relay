@@ -14,6 +14,13 @@ preview_urls = false
 # Workers Logs: capture console.log/console.warn in the dashboard for debugging.
 # Source-level logging is silent by default — only non-PII breadcrumbs are emitted;
 # full request/response bodies require DEBUG_LOGS=true (see src/log.ts).
+# Workers Issues: built-in error monitoring (replaces Sentry; no SDK). Groups
+# uncaught exceptions, failed invocations, 5xx responses and console.error() logs
+# that carry an Error into issues in the dashboard (Workers → this Worker → Issues).
+# Must stay true here: a deploy without it turns Issues off.
+[observability.issues]
+enabled = true
+
 [observability.logs]
 enabled = true
 # invocation_logs capture per-request metadata (method, path, status, timing, CF
@@ -178,13 +185,6 @@ ENABLE_JIRA = "true"
 #   468988 = Yeled VYalda (Huntress) -> Gorelo client 24520
 HUNTRESS_WEBHOOK_ORGS = '{"468988": 24520}'
 
-# Master on/off for the Sentry error monitor (src/index.ts). The integration is OFF
-# unless this is truthy ("true"/"1"/"yes"/"on") — off, Sentry sends nothing (no events,
-# no spans, no egress). Set "true" here to enable it for the deployed Worker; tests and
-# `wrangler dev` leave it unset, so they never emit to Sentry. Sentry is configured to
-# ship NO PII/PHI (no bodies, headers, cookies, or user/IP) — see sentryOptions().
-SENTRY_ENABLED = "true"
-
 # --- Monitoring alerts endpoint (POST /v1/alerts) ---------------------------------
 # A generic HTTPS ingress for monitoring sources (e.g. an on-prem Windows/SQL Server)
 # to raise/update/resolve Gorelo native alerts (POST /v1/alerts/ — an alert, not a
@@ -317,6 +317,9 @@ routes = []
 workers_dev = true
 preview_urls = false
 
+[env.staging.observability.issues]
+enabled = true
+
 [env.staging.observability.logs]
 enabled = true
 invocation_logs = true
@@ -404,10 +407,6 @@ SEND_TICKET_CREATED_EMAIL = "false"
 # bodies are PII/PHI. Flip to "true" only for a short, deliberate debugging window.
 DEBUG_LOGS = "false"
 
-# OFF for staging. The Sentry DSN is hardcoded, so enabling it here would mix staging
-# noise into the same project that carries real production errors. Enabling staging
-# reporting properly means giving it its own DSN first.
-SENTRY_ENABLED = "false"
 
 # ON, mirroring production — validating the real token posture is the point of staging.
 # Its credential pair is a STAGING secret: ./scripts/halo-cred.sh tier2 --env staging

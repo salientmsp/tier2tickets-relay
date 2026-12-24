@@ -4,10 +4,9 @@ import worker from "../src/index.js";
 
 const HOST = "https://relay.example.com";
 
-// The Sentry verification endpoint: POST /admin/debug-error throws on purpose so an
-// end-to-end Sentry test can be run against a deployment. It is gated by ADMIN_KEY and
-// method-checked like the other /admin routes. Sentry itself is disabled in tests
-// (SENTRY_ENABLED unset in vitest.config.ts), so nothing is emitted here.
+// The error-reporting verification endpoint: POST /admin/debug-error throws on purpose
+// so Workers Issues can be checked end to end against a deployment. It is gated by
+// ADMIN_KEY and method-checked like the other /admin routes.
 describe("/admin/debug-error", () => {
   async function call(method: string, headers?: Record<string, string>): Promise<Response> {
     const ctx = createExecutionContext();
@@ -30,8 +29,8 @@ describe("/admin/debug-error", () => {
     expect(res.headers.get("allow")).toBe("POST");
   });
 
-  it("throws an uncaught error when authorized (this is what Sentry reports)", async () => {
-    // The throw is uncaught by design: withSentry captures it and the runtime turns it
+  it("throws an uncaught error when authorized (this is what Workers Issues records)", async () => {
+    // The throw is uncaught by design: Workers Issues records it and the runtime turns it
     // into a 500 for the caller. Invoking the handler directly surfaces the rejection.
     const ctx = createExecutionContext();
     await expect(
@@ -43,6 +42,6 @@ describe("/admin/debug-error", () => {
         env,
         ctx,
       ),
-    ).rejects.toThrow(/verification error/i);
+    ).rejects.toThrow(/error reporting verification/i);
   });
 });

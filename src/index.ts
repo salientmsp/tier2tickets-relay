@@ -1,5 +1,3 @@
-import * as Sentry from "@sentry/cloudflare";
-
 import { alertHealth, handleAlert } from "./ingress/alerts.js";
 import { handleHuntressWebhook } from "./ingress/huntressWebhook.js";
 import { getLastSync, getSyncMeta, initSchema, mirrorCounts, setSyncMeta } from "./core/db.js";
@@ -20,53 +18,6 @@ registerSubscriber(jiraSubscriber);
 // Any other cron firing is treated as the frequent orphaned-ticket flush.
 const SYNC_CRON = "0 */6 * * *";
 
-// Sentry DSN for this relay's project. A DSN is a write-only ingest identifier, not
-// a secret (it can only submit events, never read them), so it lives in source rather
-// than a secret binding. `nodejs_compat` (wrangler.toml) already satisfies the SDK's
-// AsyncLocalStorage requirement, so no compatibility-flag change is needed.
-const SENTRY_DSN =
-  "https://e84c861f90b9a7e94e45bef4a3efae8f@o4511867765719040.ingest.us.sentry.io/4511867771355136";
-
-// Master gate for the whole Sentry integration — OFF unless `SENTRY_ENABLED` is
-// explicitly truthy (1/true/yes/on, case-insensitive; mirrors debugOn()). Production
-// opts in via wrangler.toml [vars]; tests and `wrangler dev` leave it unset.
-const sentryEnabled = (env: Env): boolean => /^(1|true|yes|on)$/i.test(env.SENTRY_ENABLED ?? "");
-
-/**
- * Sentry options for `withSentry` (below), built per invocation from `env`.
- *
- * PRIVACY (mirrors the F4 no-PII logging posture in src/log.ts): this is a
- * PHI-adjacent relay whose request/response bodies and headers carry names, emails,
- * phone numbers and source IPs. Sentry's `dataCollection.*` categories are opt-OUT
- * (bodies, cookies, headers all default ON), so we explicitly turn off every channel
- * that could carry that data — leaving only the error type, stack trace and
- * request URL/method reaching Sentry. This is the analogue of DEBUG_LOGS=false: the
- * useful failure signal without the PII.
- */
-function sentryOptions(env: Env): Sentry.CloudflareOptions {
-  return {
-    dsn: SENTRY_DSN,
-    // The whole integration is gated on SENTRY_ENABLED: off by default (SDK
-    // initializes but sends nothing — no events, no spans, no egress), so tests and
-    // local dev never reach the DSN. Production sets SENTRY_ENABLED="true".
-    enabled: sentryEnabled(env),
-    // Capture 100% of traces. Low-volume relay; lower this if Sentry quota is a concern.
-    tracesSampleRate: 1.0,
-    dataCollection: {
-      // Do NOT ship PII/PHI to a third party (see the note above):
-      userInfo: false, // no user.* (includes the resolved client IP)
-      httpBodies: [], // no request/response bodies (names, emails, phones)
-      cookies: false, // no cookies
-      httpHeaders: { request: false, response: false }, // no headers (auth, CF-Connecting-IP)
-    },
-    // Do not forward console/structured logs to Sentry — the same lines are the
-    // non-PII breadcrumbs of src/log.ts and belong only in Workers Logs. v11 dropped
-    // the `enableLogs` switch (logs are captured whenever something emits one), so
-    // drop every log at the last hook instead.
-    beforeSendLog: () => null,
-  };
-}
-
 const textResponse = (status: number, body: string): Response =>
   new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 
@@ -85,29 +36,15 @@ const methodNotAllowed = (allow: string): Response =>
     headers: { "content-type": "text/plain; charset=utf-8", allow },
   });
 
-// Wrapped with `withSentry` at the bottom of this file — it instruments `fetch`,
-// `scheduled` AND `queue`, so all three entry points report unhandled errors to
-// Sentry (subject to the privacy-locked sentryOptions above).
+// Error monitoring is Cloudflare Workers Issues ([observability.issues] in
+// wrangler.toml): no SDK. It records uncaught throws from all three entry points,
+// every 5xx response, and console.error() logs that carry an Error. Caught failures
+// that matter are therefore reported with reportError() (below), never swallowed.
 const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    // `routeRequest` owns the actual dispatch; an *uncaught* throw from it skips the
-    // check below and propagates to withSentry (captured with a full stack trace, then
-    // re-thrown -> the runtime returns 500 to the caller).
+    // Uncaught throws and any 5xx this returns (several handlers catch their own
+    // failure and return 502/500) are both recorded by Workers Issues directly.
     const response = await routeRequest(request, env, ctx);
-
-    // Safety net (the "no silent 500s" guarantee): several handlers CATCH their own
-    // failure and RETURN a 5xx instead of throwing — e.g. /admin/sync -> 502, or a
-    // Halo/alert handler's internal 500. withSentry never sees those (it only reports
-    // uncaught throws), so we report every server-error response here. 4xx are client
-    // errors (auth / not-found / bad-input) — expected, so NOT reported. Non-PII: only
-    // the method, path and status (never the query string or body). No-op when Sentry
-    // is disabled (SENTRY_ENABLED unset), so tests/dev stay silent.
-    if (response.status >= 500) {
-      Sentry.captureMessage(`http_5xx ${request.method} ${new URL(request.url).pathname}`, {
-        level: "error",
-        tags: { entrypoint: "fetch", method: request.method, status: String(response.status) },
-      });
-    }
     return response;
   },
 
@@ -127,9 +64,9 @@ const handler = {
           .catch(async (err) => {
             const detail = describeError(err);
             breadcrumb(`cron sync failed ${detail}`);
-            // Report to Sentry: the cron runs unattended, so a failed mirror refresh
-            // would otherwise be invisible. captureException keeps the stack trace.
-            Sentry.captureException(err, { tags: { entrypoint: "scheduled", job: "cron-sync" } });
+            // The cron runs unattended, so a failed mirror refresh would otherwise be
+            // invisible: report it to Workers Issues with its stack.
+            reportError("cron sync failed", err);
             await postSyncFailure(env, { source: "cron", error: detail });
           }),
       );
@@ -143,7 +80,7 @@ const handler = {
         })
         .catch((err) => {
           breadcrumb(`cron flush failed ${describeError(err)}`);
-          Sentry.captureException(err, { tags: { entrypoint: "scheduled", job: "cron-flush" } });
+          reportError("cron flush failed", err);
         }),
     );
     // The same frequent cron also drains the egress Jira fan-out retry queue — an
@@ -154,7 +91,10 @@ const handler = {
         .then((n) => {
           if (n > 0) breadcrumb(`cron flush processed ${n} pending Jira job(s)`);
         })
-        .catch((err) => breadcrumb(`cron Jira flush failed ${describeError(err)}`)),
+        .catch((err) => {
+          breadcrumb(`cron Jira flush failed ${describeError(err)}`);
+          reportError("cron Jira flush failed", err);
+        }),
     );
   },
 
@@ -178,16 +118,12 @@ const handler = {
         // Transient (Gorelo rate-limit / 5xx) — let the queue redeliver with
         // backoff up to max_retries, then drop. Never delete on failure.
         breadcrumb(`queue locations client=${clientId} failed, will retry: ${describeError(err)}`);
-        // Only report to Sentry on the LAST delivery (attempts is 1-based; total
-        // deliveries = 1 + max_retries). Reporting every transient retry would be
-        // noise — but a sync that exhausts its retries is dropped SILENTLY otherwise,
-        // which is exactly the kind of failure we need to see. Keep QUEUE_MAX_RETRIES
-        // in sync with [[queues.consumers]] max_retries in wrangler.toml.
+        // Only report on the LAST delivery (attempts is 1-based; total deliveries =
+        // 1 + max_retries). Reporting every transient retry would be noise — but a sync
+        // that exhausts its retries is dropped SILENTLY otherwise. Keep
+        // QUEUE_MAX_RETRIES in sync with [[queues.consumers]] max_retries in wrangler.toml.
         if (msg.attempts > QUEUE_MAX_RETRIES) {
-          Sentry.captureException(err, {
-            tags: { entrypoint: "queue", job: "locations", clientId: String(clientId) },
-            extra: { attempts: msg.attempts },
-          });
+          reportError(`queue locations client=${clientId} dropped after ${msg.attempts} attempts`, err);
         }
         msg.retry();
       }
@@ -202,8 +138,17 @@ const handler = {
 // (about-to-be-dropped) delivery. Used to report only permanent queue failures.
 const QUEUE_MAX_RETRIES = 3;
 
-// Actual request dispatch for `fetch` above. Returns a Response for every path; the
-// wrapper reports any 5xx it returns (and withSentry reports anything it throws).
+/**
+ * Report a caught failure to Workers Issues. Issues picks up console.error() logs that
+ * carry an Error object (with its stack), grouped per failure. Non-PII: a fixed label
+ * plus the error itself — never a request or response body.
+ */
+function reportError(label: string, err: unknown): void {
+  console.error(label, err instanceof Error ? err : new Error(describeError(err)));
+}
+
+// Actual request dispatch for `fetch` above. Returns a Response for every path; Workers
+// Issues records any 5xx it returns and anything it throws.
 async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
 
@@ -277,15 +222,15 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
     );
   }
 
-  // Admin: deliberately throw so Sentry reporting can be verified end-to-end
-  // (ADMIN_KEY). The throw is uncaught, so withSentry captures it (full stack) and
+  // Admin: deliberately throw so error reporting can be verified end-to-end
+  // (ADMIN_KEY). The throw is uncaught, so Workers Issues records it (full stack) and
   // the runtime returns 500 — the same path a real unhandled error takes. Gated by
   // ADMIN_KEY so it is not publicly triggerable. `curl -X POST .../admin/debug-error
-  // -H "X-Admin-Key: $ADMIN_KEY"` -> a "Sentry verification error" event appears.
+  // -H "X-Admin-Key: $ADMIN_KEY"` -> an "error reporting verification" issue appears.
   if (url.pathname === "/admin/debug-error") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     if (!adminKeyOk(request, env)) return textResponse(401, "unauthorized");
-    throw new Error("Sentry verification error (intentional, via /admin/debug-error)");
+    throw new Error("Error reporting verification (intentional, via /admin/debug-error)");
   }
 
   // Lightweight health check (no secrets). GET or HEAD — most uptime monitors
@@ -324,14 +269,7 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
   return textResponse(404, "not found");
 }
 
-// Pin the generics: without them `QueueHandlerMessage` infers as `unknown` and the
-// return type widens to `ExportedHandler` (whose methods are all optional), so callers
-// — the test suite — lose the concrete, always-present `fetch`/`queue`. The 4th
-// generic (`typeof handler`) keeps the return type identical to the wrapped object.
-export default Sentry.withSentry<Env, SyncLocationsMessage, unknown, typeof handler>(
-  sentryOptions,
-  handler,
-);
+export default handler;
 
 /**
  * Gate POST /admin/sync. Accepts the key via `X-API-Key` or `X-Admin-Key`

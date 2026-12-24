@@ -76,11 +76,6 @@ export interface Env {
   // leaves it off. Enrollment is still per-client via JIRA_TARGETS, so a client with no
   // target entry is never sent to Jira even when this is on.
   ENABLE_JIRA?: string; // "true" | "false" (default false)
-  // Master on/off for the Sentry error monitor (src/index.ts). OFF by default —
-  // Sentry sends NOTHING (no events, no spans, no egress) unless this is explicitly
-  // truthy ("true"/"1"/"yes"/"on"). Production opts in via wrangler.toml [vars];
-  // tests and `wrangler dev` leave it unset, so they never emit to the hardcoded DSN.
-  SENTRY_ENABLED?: string;
 
   // --- Monitoring alerts endpoint (POST /v1/alerts) ---------------------------
   // Each alert "source" (a customer) has its OWN shared secret bound to its OWN IP
