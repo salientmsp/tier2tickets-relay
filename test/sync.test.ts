@@ -488,3 +488,22 @@ describe("location queue consumer", () => {
     expect(await count("locations")).toBe(1); // existing site preserved
   });
 });
+
+describe("initSchema upgrade", () => {
+  // Production regression: tables were added without bumping SCHEMA_VERSION, so a
+  // database already stamped at the old version skipped the CREATE block and the
+  // Huntress webhook failed with "no such table: huntress_reports".
+  it("creates newly added tables on a database stamped at an older version", async () => {
+    await initSchema(env.DB);
+    await env.DB.batch([
+      env.DB.prepare(`DROP TABLE IF EXISTS huntress_reports`),
+      env.DB.prepare(`DROP TABLE IF EXISTS huntress_deliveries`),
+      env.DB.prepare(`UPDATE sync_meta SET value = '5' WHERE key = 'schema_version'`),
+    ]);
+    await initSchema(env.DB);
+    const tables = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('huntress_reports', 'huntress_deliveries')`,
+    ).all<{ name: string }>();
+    expect(tables.results.map((r) => r.name).sort()).toEqual(["huntress_deliveries", "huntress_reports"]);
+  });
+});

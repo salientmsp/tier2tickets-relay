@@ -4,7 +4,7 @@
 // applied so later syncs skip the whole idempotent block — it costs ~14
 // subrequests every run otherwise, and syncAll runs under the Worker's
 // per-invocation subrequest cap.
-const SCHEMA_VERSION = "5";
+const SCHEMA_VERSION = "6";
 
 /** Create the mirror tables + indexes if they don't exist (idempotent). */
 export async function initSchema(db: D1Database): Promise<void> {
