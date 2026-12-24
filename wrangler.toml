@@ -3,6 +3,14 @@ main = "src/index.ts"
 compatibility_date = "2024-11-27"
 compatibility_flags = ["nodejs_compat"]
 
+# Served ONLY on the custom domain. Declared here (not just in the dashboard) so every
+# deploy keeps it; workers.dev and per-version preview URLs are off so the relay has a
+# single public hostname. Halo clients and the Huntress webhook point at:
+#   https://haloapi.salientmsp.com  (Huntress webhook: /v1/huntress/webhook)
+routes = [{ pattern = "haloapi.salientmsp.com", custom_domain = true }]
+workers_dev = false
+preview_urls = false
+
 # Workers Logs: capture console.log/console.warn in the dashboard for debugging.
 # Source-level logging is silent by default — only non-PII breadcrumbs are emitted;
 # full request/response bodies require DEBUG_LOGS=true (see src/log.ts).
@@ -162,6 +170,14 @@ DEBUG_LOGS = "false"
 # is queued for the */5 cron flush, never blocking a create.
 ENABLE_JIRA = "true"
 
+# Huntress native webhooks (POST /v1/huntress/webhook, src/ingress/huntressWebhook.ts):
+# Huntress organization id -> Gorelo client id, as JSON. ONLY these organizations'
+# incident reports / escalations are forwarded (to that client's JIRA_TARGETS Jira, no
+# Gorelo ticket); every other organization is dropped. Not a secret — ids only. The
+# endpoint's signing secret is the HUNTRESS_WEBHOOK_SECRET secret.
+#   468988 = Yeled VYalda (Huntress) -> Gorelo client 24520
+HUNTRESS_WEBHOOK_ORGS = '{"468988": 24520}'
+
 # Master on/off for the Sentry error monitor (src/index.ts). The integration is OFF
 # unless this is truthy ("true"/"1"/"yes"/"on") — off, Sentry sends nothing (no events,
 # no spans, no egress). Set "true" here to enable it for the deployed Worker; tests and
@@ -234,6 +250,7 @@ HALO_TOKEN_ENFORCE = "enforce"
 #                                           #   e.g. "ntfy://alerts" | Teams Workflows "workflows://…&sig=…" — comma/space separated
 #   wrangler secret put JIRA_TARGETS        # optional: per-client Jira destinations for the egress Jira fan-out (with ENABLE_JIRA="true")
 #   wrangler secret put ALERT_SHARED_SECRET # `default` source secret for POST /v1/alerts (Bearer / X-Alert-Key)
+#   wrangler secret put HUNTRESS_WEBHOOK_SECRET # Huntress webhook endpoint signing secret ("whsec_…") for POST /v1/huntress/webhook
 #   wrangler secret put ALERT_SECRET_<KEY>  # per-customer source secret (one per ALERT_SOURCES key, paired with ALERT_IPS_<KEY>)
 # Per-product Halo mock OAuth secrets (issue #51) — one client_secret per product,
 # paired with the client_id var above. Easiest: ./scripts/halo-cred.sh <product>
@@ -293,6 +310,12 @@ name = "tier2tickets-relay-staging"
 # which is deliberate — without it, `--env staging` would publish into whichever tenant
 # you are currently logged into, i.e. production.
 account_id = "c6452865d04ed5bd485084005c60cb02"
+# Staging has no custom domain, so it stays on workers.dev. Stated explicitly because
+# these are inherited from the top level: without `routes = []` a staging deploy would
+# claim haloapi.salientmsp.com away from production.
+routes = []
+workers_dev = true
+preview_urls = false
 
 [env.staging.observability.logs]
 enabled = true
@@ -343,6 +366,9 @@ CIPP_IPS = ""
 # JIRA_TARGETS entry would mirror test tickets into their live Jira. Enable deliberately
 # (with a staging-only JIRA_TARGETS) only when exercising the fan-out end to end.
 ENABLE_JIRA = "false"
+# Huntress webhook org map — empty on staging: forwarding the production org here would
+# mirror into its live Jira. Set a staging-only mapping deliberately to test end to end.
+HUNTRESS_WEBHOOK_ORGS = "{}"
 
 # --- Gorelo IDs: TENANT-SPECIFIC, must be re-derived against the STAGING tenant -------
 # Run `GORELO_API_KEY=<staging key> ./scripts/gorelo-ids.sh` and paste the results.

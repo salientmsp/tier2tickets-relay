@@ -67,6 +67,7 @@ each other** — both import core/, and they meet only through `core/events.ts` 
 | `src/core/notify.ts` | `notiflyUrls` — parse the notifly alert URLs (shared by every dead-letter path) |
 | `src/core/log.ts` / `token.ts` / `types.ts` | logging chokepoint / signed bearer tokens / `Env` + Gorelo API types |
 | `src/ingress/halo.ts` | the HaloPSA mock — token, lookups, per-product create, resolution; emits ticket events |
+| `src/ingress/huntressWebhook.ts` | Huntress native-webhook ingress (`POST /v1/huntress/webhook`) — Svix verify, org filter, emits ticket events for the Jira sink (no Gorelo) |
 | `src/ingress/alerts.ts` | monitoring-alert ingress (`POST /v1/alerts`) — auth, dedup by `dedupe_key`, Gorelo mapping |
 | `src/ingress/html.ts` | shared product-agnostic HTML/text render + parse helpers |
 | `src/ingress/mappers/` | per-product `ProductMapper` seam (`helpdeskButtons` mapper — HDB report table + free-text) |
@@ -326,7 +327,7 @@ Configure Tier2 as a **HaloPSA — Cloud Hosted** integration:
 
 1. **Integration type:** HaloPSA / HaloITSM (Cloud Hosted).
 2. **Resource Server *and* Authorization Server:** both = your Worker host
-   (e.g. `https://tier2tickets-relay.<subdomain>.workers.dev`).
+   (`https://haloapi.salientmsp.com` — the only public hostname; workers.dev is off).
 3. **API key:** the `tenant+client_id:client_secret` credential. Credentials are
    **per product** (issue #51): if you set that product's `client_id`/`client_secret`
    pair (tier2 → `HALO_CLIENT_ID`/`HALO_CLIENT_SECRET`), the token endpoint validates
@@ -881,6 +882,54 @@ The OAuth 2.0 run also confirmed the `client_credentials` exchange against
 `auth.atlassian.com` and the `cloudId` resolution via `accessible-resources` — the two
 steps unique to that mode — work against a real service account, not just the mocked
 `test/egress-jira.test.ts` → "service-account OAuth 2.0 auth mode" specs.
+
+## Huntress webhooks → Jira (no Gorelo)
+
+`POST /v1/huntress/webhook` takes Huntress's **native webhooks** and mirrors incident
+reports straight into a client's Jira — **no Gorelo ticket**. It is separate from the
+Halo-mock Huntress path above; to stop Huntress creating Gorelo tickets, turn off the
+Halo integration in Huntress (or set `ENABLE_HUNTRESS="false"`).
+
+A Huntress webhook endpoint receives events for **every** organization in the account,
+so the relay filters: only organizations listed in `HUNTRESS_WEBHOOK_ORGS` are
+forwarded; **everything else is dropped** (answered 200 so Huntress doesn't retry it).
+
+| Event | What the relay does |
+|---|---|
+| `incident_report.created` / `escalation.created` | creates a Jira issue in the org's mapped client's `JIRA_TARGETS` entry (deduped by family + id) |
+| `incident_report.closed` / `escalation.closed` (also `…resolved`/`…dismissed`) | comments on + transitions that issue (`resolvedTransition`) |
+| `test.event` (Huntress's "Send test event") | opens a "Huntress webhook test" Jira issue for each enabled org, to prove the path end to end |
+| `incident_report.comment_added` / `escalation.comment_added` | posts the comment (e.g. "remediation plan approved by …") on that issue, once per delivery |
+| anything else (`platform_action.*`, …) | acknowledged (200) and ignored |
+
+An escalation lists its organizations in `organizations: [{id, name}]`; it is forwarded
+when **any** of them is in `HUNTRESS_WEBHOOK_ORGS` (the first match picks the client).
+Note `type` on an escalation is its category (e.g. "Microsoft 365 Login") — the event
+is `event_type`.
+
+Deliveries are verified with the Svix / Standard Webhooks scheme (`svix-*` or
+`webhook-*` headers, HMAC-SHA256 over the raw body, 5-minute replay window). A bad
+signature is a 401; an unset secret is a 503 (fail closed).
+
+**Setup**
+
+1. Huntress → Integrations → Add an Integration → Webhooks: URL
+   `https://haloapi.salientmsp.com/v1/huntress/webhook`, subscribed to Incident Reports and/or
+   Escalations.
+2. Copy the endpoint's signing secret (⋯ → View Signing Secret):
+   `wrangler secret put HUNTRESS_WEBHOOK_SECRET`
+3. Map the Huntress organization to the Gorelo client whose Jira should receive it:
+   `HUNTRESS_WEBHOOK_ORGS` in `wrangler.toml` `[vars]`, e.g. `'{"12345": 15567}'`
+   (ids only, not a secret; empty on staging/dev).
+4. That Gorelo client needs a `JIRA_TARGETS` entry and `ENABLE_JIRA="true"`
+   (see [Jira output](#jira-output-egress)). Without one, the report is recorded but
+   nothing reaches Jira.
+
+Huntress doesn't publish one fixed payload schema, so field extraction accepts several
+key spellings (e.g. `organizations[].id`, `data.organization.id` or `organization_id`),
+checked against real escalation deliveries. A delivery whose
+report id or organization can't be found is dropped with a log line naming only its
+top-level keys; set `DEBUG_LOGS="true"` to log full payloads while tuning.
 
 ## Data store & refresh
 

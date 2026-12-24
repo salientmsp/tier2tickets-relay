@@ -118,6 +118,26 @@ export async function initSchema(db: D1Database): Promise<void> {
       )`,
     ),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_pending_jira_created ON pending_jira (created_at)`),
+    // Huntress webhook incident reports we mirrored (POST /v1/huntress/webhook). Maps
+    // the Huntress report id to the created_tickets ledger key the Jira fan-out used,
+    // so a redelivered "created" is ignored and a later "closed" finds the issue.
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS huntress_reports (
+        report_id  TEXT PRIMARY KEY,
+        halo_id    INTEGER NOT NULL,
+        org_id     TEXT,
+        created_at TEXT NOT NULL,
+        closed_at  TEXT
+      )`,
+    ),
+    // Huntress webhook deliveries already acted on, by Svix message id — dedups events
+    // that carry no id of their own (comments, test events) across Huntress retries.
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS huntress_deliveries (
+        msg_id     TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL
+      )`,
+    ),
     // Monitoring alerts (POST /v1/alerts -> Gorelo's native POST /v1/alerts/). One row
     // per `dedupe_key` — the stable identity a monitoring source (e.g. an on-prem SQL
     // server) reuses across retries. `status` is our own lifecycle ('open' |
@@ -582,12 +602,66 @@ export async function setCreatedTicketJiraKey(
     .run();
 }
 
+// --- Huntress webhook reports ------------------------------------------------
+
+/** A Huntress incident report mirrored via the webhook ingress. */
+export interface HuntressReportRow {
+  report_id: string;
+  halo_id: number;
+  org_id: string | null;
+  created_at: string;
+  closed_at: string | null;
+}
+
+/**
+ * Record a Huntress report. Returns false when the report was already recorded (a
+ * redelivery), so the caller can skip the fan-out without a separate read.
+ */
+export async function putHuntressReport(
+  db: D1Database,
+  row: Omit<HuntressReportRow, "closed_at">,
+): Promise<boolean> {
+  const r = await db
+    .prepare(
+      `INSERT INTO huntress_reports (report_id, halo_id, org_id, created_at) VALUES (?,?,?,?)
+       ON CONFLICT(report_id) DO NOTHING`,
+    )
+    .bind(row.report_id, row.halo_id, row.org_id, row.created_at)
+    .run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
+export async function getHuntressReport(db: D1Database, reportId: string): Promise<HuntressReportRow | null> {
+  return db
+    .prepare(`SELECT report_id, halo_id, org_id, created_at, closed_at FROM huntress_reports WHERE report_id = ? LIMIT 1`)
+    .bind(reportId)
+    .first<HuntressReportRow>();
+}
+
+/** Record a delivery by Svix message id. Returns false when it was already recorded. */
+export async function claimHuntressDelivery(db: D1Database, msgId: string, at: string): Promise<boolean> {
+  const r = await db
+    .prepare(`INSERT INTO huntress_deliveries (msg_id, created_at) VALUES (?,?) ON CONFLICT(msg_id) DO NOTHING`)
+    .bind(msgId, at)
+    .run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
+/** Mark a report closed. Returns false when it was already closed (a redelivery). */
+export async function closeHuntressReport(db: D1Database, reportId: string, closedAt: string): Promise<boolean> {
+  const r = await db
+    .prepare(`UPDATE huntress_reports SET closed_at = ? WHERE report_id = ? AND closed_at IS NULL`)
+    .bind(closedAt, reportId)
+    .run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
 // --- Jira fan-out retry queue (co-managed clients) --------------------------
 
 /** A queued Jira job: create an issue, or close one, for a co-managed client. */
 export interface PendingJiraRow {
   id: number;
-  kind: string; // "create" | "close"
+  kind: string; // "create" | "close" | "comment"
   client_id: number;
   halo_id: number | null;
   payload: string; // JSON — the create fields or the close details
@@ -616,6 +690,15 @@ export async function putPendingJira(
  * re-claimed within the same flush run (no same-run retry storm) — the same backoff
  * shape as takeStalePendingTickets.
  */
+/** Whether a Jira "create" for this ledger id is still waiting in the retry queue. */
+export async function hasPendingJiraCreate(db: D1Database, haloId: number): Promise<boolean> {
+  const r = await db
+    .prepare(`SELECT 1 AS x FROM pending_jira WHERE kind = 'create' AND halo_id = ? LIMIT 1`)
+    .bind(haloId)
+    .first<{ x: number }>();
+  return r != null;
+}
+
 export async function takeStalePendingJira(
   db: D1Database,
   cutoffIso: string,

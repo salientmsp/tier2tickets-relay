@@ -103,6 +103,11 @@ export interface Env {
   // Unset => resolve the alert's `customer` against the client mirror by exact name,
   // then the alert's `host` against a mirrored device, else CATCHALL_CLIENT_ID.
   ALERT_CLIENT_ID?: string; // int as string
+
+  // Huntress organization id -> Gorelo client id, as a JSON object, e.g.
+  // {"12345": 15567}. Only these organizations' webhook deliveries are forwarded; the
+  // Gorelo client id selects the JIRA_TARGETS entry. Anything unlisted is dropped.
+  HUNTRESS_WEBHOOK_ORGS?: string;
   // Severity->AlertLevel is a fixed, hardcoded mapping (Gorelo's level enum is not
   // tenant-customizable) — see alertLevel() in src/alerts.ts. No env override.
 
@@ -126,6 +131,14 @@ export interface Env {
   // from an ALERT_ALLOWED_IPS address. Unset => the default source can't authenticate.
   // Additional per-customer secrets are set as ALERT_SECRET_<KEY> (read dynamically).
   ALERT_SHARED_SECRET?: string;
+
+  // --- Huntress webhook ingress (POST /v1/huntress/webhook) -------------------
+  // Huntress's native webhooks (Svix-signed). Incident reports for the Huntress
+  // organizations listed in HUNTRESS_WEBHOOK_ORGS are mirrored straight to Jira (via
+  // the egress fan-out) with NO Gorelo ticket; every other organization is dropped.
+  // Signing secret of the Huntress webhook endpoint ("whsec_…", from the endpoint's
+  // ⋯ → View Signing Secret). Unset => the endpoint rejects everything (fail closed).
+  HUNTRESS_WEBHOOK_SECRET?: string;
 
   // Per-product Halo mock OAuth credentials (issue #51). Each product authenticates
   // with its OWN client_id, so credentials are resolved per matched product via the

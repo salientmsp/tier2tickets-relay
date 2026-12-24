@@ -70,6 +70,8 @@ CIPP_IPS = ""
 # run must not mirror test tickets into a client's real Jira. Set ENABLE_JIRA="true" +
 # JIRA_TARGETS in .dev.vars for a one-off fan-out test against your own free Jira site.
 ENABLE_JIRA = "false"
+# Huntress webhook org map (see wrangler.toml) — empty locally.
+HUNTRESS_WEBHOOK_ORGS = "{}"
 
 # --- Gorelo IDs -------------------------------------------------------------------
 # Tenant metadata (groups/types/statuses/tags) that scripts/seed-dev.sql does not model,

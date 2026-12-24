@@ -128,6 +128,23 @@ export interface TicketResolvedEvent {
   readonly timestamp: string;
 }
 
+/**
+ * Emitted when the source adds a comment to a ticket the relay previously created
+ * (e.g. a Huntress "remediation plan approved by …" note). Sinks append it to their
+ * mirror; like the resolution, the linked external key is looked up by `original.haloId`.
+ */
+export interface TicketCommentedEvent {
+  readonly type: "ticket.commented";
+  /** The original ticket being commented on. */
+  readonly original: ResolvedTicketRef;
+  /** The source product key, when known. */
+  readonly productKey: string | null;
+  /** The comment, as plain text. ALWAYS non-empty. */
+  readonly text: string;
+  /** ISO-8601 timestamp of emission. */
+  readonly timestamp: string;
+}
+
 /** Runtime context handed to every subscriber: the Env and (when available) the ExecutionContext. */
 export interface EventContext {
   readonly env: Env;
@@ -147,6 +164,7 @@ export interface EventContext {
 export interface TicketEventSubscriber {
   onTicketCreated?(event: TicketCreatedEvent, context: EventContext): void;
   onTicketResolved?(event: TicketResolvedEvent, context: EventContext): void;
+  onTicketCommented?(event: TicketCommentedEvent, context: EventContext): void;
 }
 
 // Module-level registry. Deliberately simple: the Worker is a single isolate and
@@ -194,6 +212,21 @@ export function emitTicketResolved(event: TicketResolvedEvent, context: EventCon
       s.onTicketResolved(event, context);
     } catch (err) {
       breadcrumb(`event subscriber onTicketResolved failed: ${describeError(err)}`);
+    }
+  }
+}
+
+/**
+ * Emit a ticket-commented event to every subscriber. Same isolation guarantees as
+ * emitTicketCreated — a subscriber can never fail the emitting path.
+ */
+export function emitTicketCommented(event: TicketCommentedEvent, context: EventContext): void {
+  for (const s of subscribers) {
+    if (!s.onTicketCommented) continue;
+    try {
+      s.onTicketCommented(event, context);
+    } catch (err) {
+      breadcrumb(`event subscriber onTicketCommented failed: ${describeError(err)}`);
     }
   }
 }

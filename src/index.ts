@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/cloudflare";
 
 import { alertHealth, handleAlert } from "./ingress/alerts.js";
+import { handleHuntressWebhook } from "./ingress/huntressWebhook.js";
 import { getLastSync, getSyncMeta, initSchema, mirrorCounts, setSyncMeta } from "./core/db.js";
 import { GoreloClient } from "./core/gorelo.js";
 import { flushPendingTickets, handleHalo, isHaloRequest, postSyncFailure, testNotifly } from "./ingress/halo.js";
@@ -304,6 +305,13 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
   if (url.pathname === "/v1/alerts/health") {
     if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed("GET, HEAD");
     return alertHealth();
+  }
+
+  // Huntress native webhooks (Svix-signed). Only organizations listed in
+  // HUNTRESS_WEBHOOK_ORGS are forwarded (to Jira, no Gorelo ticket); the rest are
+  // dropped. See src/ingress/huntressWebhook.ts.
+  if (url.pathname === "/v1/huntress/webhook") {
+    return handleHuntressWebhook(request, env, ctx);
   }
 
   // HaloPSA/ITSM mock (OAuth token + resource server) — the sole integration

@@ -1,6 +1,7 @@
 import { notify } from "@ambersecurityinc/notifly";
 import {
   getCreatedTicket,
+  hasPendingJiraCreate,
   putPendingJira,
   setCreatedTicketJiraKey,
   takeStalePendingJira,
@@ -10,6 +11,7 @@ import { notiflyUrls } from "../../core/notify.js";
 import type { Env } from "../../core/types.js";
 import type {
   EventContext,
+  TicketCommentedEvent,
   TicketCreatedEvent,
   TicketEventSubscriber,
   TicketResolvedEvent,
@@ -136,8 +138,69 @@ async function resolveAndClose(
 ): Promise<void> {
   const original = await getCreatedTicket(env.DB, haloId);
   const issueKey = original?.jira_issue_key;
-  if (!issueKey) return; // never mirrored -> nothing to close
-  await fanOutJiraClose(env, clientId, target, issueKey);
+  if (issueKey) {
+    await fanOutJiraClose(env, clientId, target, issueKey);
+    return;
+  }
+  // The create failed and is still queued (a resolution can land seconds after the
+  // create, e.g. a Huntress report closed right away). Queue the close behind it, keyed
+  // by the ledger id: the flush runs oldest-first, so the create lands first and the
+  // close then reads the key it stored. Otherwise the ticket was never mirrored.
+  if (await hasPendingJiraCreate(env.DB, haloId)) {
+    await putPendingJira(env.DB, {
+      kind: "close",
+      clientId,
+      haloId,
+      payload: JSON.stringify({ haloId }),
+      createdAt: nowIso(),
+    });
+    breadcrumb(`JIRA close deferred behind a queued create (halo_id=${haloId} client=${clientId})`);
+  }
+}
+
+/**
+ * Append a source comment to the mirrored issue. Looks the issue key up from the ledger;
+ * if the create is still in the retry queue, queues the comment behind it (same as a
+ * deferred close). Never throws; a failure is queued for the cron flush.
+ */
+async function commentOnIssue(
+  env: Env,
+  clientId: number,
+  target: JiraTarget,
+  haloId: number,
+  text: string,
+): Promise<void> {
+  try {
+    const original = await getCreatedTicket(env.DB, haloId);
+    const issueKey = original?.jira_issue_key;
+    if (!issueKey) {
+      if (await hasPendingJiraCreate(env.DB, haloId)) {
+        await putPendingJira(env.DB, {
+          kind: "comment",
+          clientId,
+          haloId,
+          payload: JSON.stringify({ haloId, text }),
+          createdAt: nowIso(),
+        });
+      }
+      return; // never mirrored -> nothing to comment on
+    }
+    try {
+      await new JiraClient(target).addComment(issueKey, text);
+      breadcrumb(`JIRA commented on issue ${issueKey} (client=${clientId})`);
+    } catch (err) {
+      await putPendingJira(env.DB, {
+        kind: "comment",
+        clientId,
+        haloId,
+        payload: JSON.stringify({ issueKey, text }),
+        createdAt: nowIso(),
+      });
+      breadcrumb(`JIRA comment failed (issue ${issueKey} client=${clientId}), queued for retry: ${describeError(err)}`);
+    }
+  } catch (err) {
+    breadcrumb(`JIRA comment lookup failed halo_id=${haloId}: ${describeError(err)}`);
+  }
 }
 
 /** The egress subscriber registered with the event spine (see index.ts). */
@@ -157,6 +220,15 @@ export const jiraSubscriber: TicketEventSubscriber = {
     const target = jiraTargetFor(env, clientId);
     if (!target) return; // client not enrolled -> no-op
     ctx?.waitUntil(resolveAndClose(env, clientId, target, event.original.haloId));
+  },
+
+  onTicketCommented(event: TicketCommentedEvent, { env, ctx }: EventContext): void {
+    if (!jiraEnabled(env)) return;
+    const clientId = event.original.clientId;
+    if (clientId == null || !event.text.trim()) return;
+    const target = jiraTargetFor(env, clientId);
+    if (!target) return; // client not enrolled -> no-op
+    ctx?.waitUntil(commentOnIssue(env, clientId, target, event.original.haloId, event.text));
   },
 };
 
@@ -193,8 +265,22 @@ export async function flushPendingJira(env: Env, limit = JIRA_FLUSH_LIMIT): Prom
         const key = await new JiraClient(target).createIssue(input);
         if (row.halo_id != null) await setCreatedTicketJiraKey(env.DB, row.halo_id, key);
         breadcrumb(`JIRA flush created issue ${key} (client=${row.client_id} halo_id=${row.halo_id})`);
+      } else if (row.kind === "comment") {
+        const parsed = JSON.parse(row.payload) as { issueKey?: string; haloId?: number; text: string };
+        const issueKey =
+          parsed.issueKey ??
+          (parsed.haloId != null ? (await getCreatedTicket(env.DB, parsed.haloId))?.jira_issue_key : null);
+        if (!issueKey) throw new Error(`no Jira issue yet for halo_id=${parsed.haloId ?? "?"}`);
+        await new JiraClient(target).addComment(issueKey, parsed.text);
+        breadcrumb(`JIRA flush commented on issue ${issueKey} (client=${row.client_id})`);
       } else {
-        const { issueKey } = JSON.parse(row.payload) as { issueKey: string };
+        const parsed = JSON.parse(row.payload) as { issueKey?: string; haloId?: number };
+        // A deferred close carries only the ledger id; its create should have landed by
+        // now. If not, throw so it retries (and dead-letters with the create if that fails).
+        const issueKey =
+          parsed.issueKey ??
+          (parsed.haloId != null ? (await getCreatedTicket(env.DB, parsed.haloId))?.jira_issue_key : null);
+        if (!issueKey) throw new Error(`no Jira issue yet for halo_id=${parsed.haloId ?? "?"}`);
         const client = new JiraClient(target);
         await client.addComment(issueKey, JIRA_RESOLVE_COMMENT);
         if (target.resolvedTransition) await client.transitionTo(issueKey, target.resolvedTransition);
@@ -236,7 +322,7 @@ async function postJiraDeadLetter(
 ): Promise<void> {
   const urls = notiflyUrls(env);
   if (!urls.length) return;
-  const verb = info.kind === "close" ? "close" : "create";
+  const verb = info.kind === "close" ? "close" : info.kind === "comment" ? "comment" : "create";
   const results = await notify(
     { urls },
     {
